@@ -39,6 +39,8 @@ MAX_HISTORY = 20
 # Folga para o thinking (conta no max_tokens) + resposta; o tamanho real da
 # resposta e controlado pelo prompt. Com 1000 um thinking longo cortava a resposta.
 MAX_TOKENS = 4000
+# Atendimento nao precisa de raciocinio longo: "low" responde mais depressa.
+CLAUDE_EFFORT = os.getenv("CLAUDE_EFFORT", "low")
 DB_PATH = os.getenv("DB_PATH", "/data/conversations.db")
 
 # ─── Sinais de saude (para o vigia externo) ──────────────────────────────────
@@ -557,14 +559,19 @@ async def call_claude(sender: str, sender_name: str, extra_system: str = "") -> 
     is_first_today = db_is_first_message_today(sender)
     # O modelo nao sabe que horas sao e saudava sempre "Boa tarde", mesmo as 23h.
     agora = datetime.now(ZoneInfo("Europe/Lisbon"))
-    system = (
-        SYSTEM_PROMPT + extra_system
-        + f"\n\nData e hora em Portugal neste momento: {agora.strftime('%d/%m/%Y %H:%M')}"
+    # Parte fixa em cache (relida depressa entre mensagens seguidas); o que muda
+    # a cada pedido vai num bloco a seguir, senao a cache nunca acerta.
+    contexto = (
+        f"Data e hora em Portugal neste momento: {agora.strftime('%d/%m/%Y %H:%M')}"
         + f"\nSaudacao a usar agora: {saudacao_por_hora(agora)}"
         + f"\nNome do paciente: {sender_name}\nEsta e a primeira mensagem do paciente hoje: {'sim' if is_first_today else 'nao'}"
     )
     if not sender.startswith("web:"):
-        system += f"\nNumero de WhatsApp do paciente: {sender}"
+        contexto += f"\nNumero de WhatsApp do paciente: {sender}"
+    system = [
+        {"type": "text", "text": SYSTEM_PROMPT + extra_system, "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": contexto},
+    ]
     # A API exige que a primeira mensagem seja 'user'; o corte do historico
     # pode comecar num 'assistant' (dava 400 em conversas com 11+ mensagens do paciente).
     messages = history[-MAX_HISTORY:]
@@ -582,13 +589,16 @@ async def call_claude(sender: str, sender_name: str, extra_system: str = "") -> 
                 json={
                     "model": CLAUDE_MODEL,
                     "max_tokens": MAX_TOKENS,
-                    "output_config": {"effort": "medium"},
+                    "output_config": {"effort": CLAUDE_EFFORT},
                     "system": system,
                     "messages": messages,
                 },
             )
             resp.raise_for_status()
             data = resp.json()
+            u = data.get("usage", {})
+            log.info(f"Claude: {resp.elapsed.total_seconds():.1f}s, saida {u.get('output_tokens')}, "
+                     f"cache lida {u.get('cache_read_input_tokens')}, escrita {u.get('cache_creation_input_tokens')}")
             # Sonnet 5.6 usa raciocinio adaptativo (nao se desliga): o 1o bloco pode ser "thinking".
             # Extrair o primeiro bloco de texto, nao assumir content[0].
             texts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
