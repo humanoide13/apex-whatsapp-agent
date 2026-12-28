@@ -234,10 +234,30 @@ log = logging.getLogger("apex-agent")
 
 # ─── Database ─────────────────────────────────────────────────────────────────
 
+_db_guarda = None  # ligacao sempre aberta, ver _db_modo_rapido()
+
+def _db():
+    """Abre a BD sem esperar pelo disco em cada gravacao (WAL + NORMAL)."""
+    conn = sqlite3.connect(DB_PATH, timeout=5)
+    conn.execute("PRAGMA synchronous=NORMAL")
+    return conn
+
+def _db_modo_rapido():
+    """O volume do Railway chega a demorar 3,7 s por fsync (medido a 28/12/2026) e
+    cada mensagem grava duas vezes, com o servidor parado a espera. Em WAL a
+    gravacao nao espera pelo fsync. A ligacao fica aberta porque, ao fechar a
+    ultima, o SQLite faz checkpoint e volta a esperar pelo disco."""
+    global _db_guarda
+    if _db_guarda is None:
+        _db_guarda = sqlite3.connect(DB_PATH, timeout=5, check_same_thread=False)
+        modo = _db_guarda.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+        _db_guarda.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        log.info(f"BD em modo {modo}")
+
 def init_db():
     """Create tables if they don't exist."""
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = _db()
     conn.execute("""
         CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -259,10 +279,11 @@ def init_db():
     """)
     conn.commit()
     conn.close()
+    _db_modo_rapido()
     log.info(f"Database ready at {DB_PATH}")
 
 def db_save_message(phone: str, name: str, role: str, content: str, msg_type: str = "text"):
-    conn = sqlite3.connect(DB_PATH)
+    conn = _db()
     conn.execute(
         "INSERT INTO messages (phone, name, role, content, msg_type, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         (phone, name, role, content, msg_type, datetime.now(timezone.utc).isoformat()),
@@ -272,7 +293,7 @@ def db_save_message(phone: str, name: str, role: str, content: str, msg_type: st
 
 def db_get_conversations_list():
     """Return summary of all conversations."""
-    conn = sqlite3.connect(DB_PATH)
+    conn = _db()
     conn.row_factory = sqlite3.Row
     rows = conn.execute("""
         SELECT phone, name,
@@ -288,7 +309,7 @@ def db_get_conversations_list():
 
 def db_get_conversation(phone: str):
     """Return all messages for a phone number."""
-    conn = sqlite3.connect(DB_PATH)
+    conn = _db()
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
         "SELECT * FROM messages WHERE phone = ? ORDER BY created_at ASC",
@@ -299,7 +320,7 @@ def db_get_conversation(phone: str):
 
 def db_get_history_for_claude(phone: str) -> list[dict]:
     """Return last MAX_HISTORY messages as Claude-format dicts."""
-    conn = sqlite3.connect(DB_PATH)
+    conn = _db()
     rows = conn.execute(
         "SELECT role, content FROM messages WHERE phone = ? AND role IN ('user','assistant') ORDER BY created_at ASC",
         (phone,),
@@ -309,7 +330,7 @@ def db_get_history_for_claude(phone: str) -> list[dict]:
 
 def db_mark_processed(wamid: str) -> bool:
     """True se a mensagem ainda nao tinha sido processada (Meta reenvia webhooks sem 200 a tempo)."""
-    conn = sqlite3.connect(DB_PATH)
+    conn = _db()
     cur = conn.execute("INSERT OR IGNORE INTO processed_messages (wamid) VALUES (?)", (wamid,))
     conn.commit()
     is_new = cur.rowcount == 1
@@ -339,7 +360,7 @@ def saudacao_por_hora(dt: datetime) -> str:
 def db_is_first_message_today(phone: str) -> bool:
     """True se a mensagem do paciente acabada de guardar for a primeira comunicacao dele
     nesse dia (fuso de Portugal). Sauda-se na primeira mensagem de cada dia."""
-    conn = sqlite3.connect(DB_PATH)
+    conn = _db()
     rows = conn.execute(
         "SELECT created_at FROM messages WHERE phone = ? AND role = 'user' ORDER BY created_at DESC LIMIT 2",
         (phone,),
@@ -439,7 +460,7 @@ async def health_deep(request: Request, response: Response):
 
     # 1. Base de dados no volume persistente
     try:
-        conn = sqlite3.connect(DB_PATH, timeout=5)
+        conn = _db()
         conn.execute("SELECT 1").fetchone()
         conn.close()
         checks["db"] = {"ok": True, "detail": DB_PATH}
