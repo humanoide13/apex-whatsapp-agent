@@ -28,7 +28,7 @@ WHATSAPP_PHONE_ID = os.getenv("WHATSAPP_PHONE_ID", "")
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "apex-capilar-2026")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 WHATSAPP_APP_SECRET = os.getenv("WHATSAPP_APP_SECRET", "")  # app secret Meta p/ validar X-Hub-Signature-256
-CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-6")
 DASHBOARD_TOKEN = os.getenv("DASHBOARD_TOKEN", "")  # set this on Railway!
 PORT = int(os.getenv("PORT", "8000"))
 # Lead do assistente web: entregue por relay HTTPS no proprio cPanel
@@ -564,7 +564,7 @@ async def call_claude(sender: str, sender_name: str, extra_system: str = "") -> 
             )
             resp.raise_for_status()
             data = resp.json()
-            # Sonnet 5.5 usa raciocinio adaptativo: o 1o bloco pode ser "thinking".
+            # Sonnet 5.6 usa raciocinio adaptativo (nao se desliga): o 1o bloco pode ser "thinking".
             # Extrair o primeiro bloco de texto, nao assumir content[0].
             texts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
             reply = "\n\n".join(t for t in texts if t).strip()
